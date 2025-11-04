@@ -1,130 +1,233 @@
-import type { ChatProps } from "../../interfaces/Chat";
-import React, { useState } from "react";
-
-const datosFalsos: ChatProps[] = [
-  {
-    id: "1",
-    usuario: "Juan Perez",
-    ultimoMensaje: "Perfecto, me interesa el plan anual",
-    hora: "2025-09-15 16:10",
-    mensajes: [
-      { id: "m1", remitente: "usuario", texto: "Hola, quiero más info", hora: "2025-09-15 14:23" },
-      { id: "m2", remitente: "asistente", texto: "¡Hola Juan! Claro que sí, ¿sobre qué producto?", hora: "2025-09-15 14:25" },
-      { id: "m3", remitente: "usuario", texto: "Sobre la suscripción premium", hora: "2025-09-15 14:30" },
-      { id: "m4", remitente: "asistente", texto: "Perfecto, la suscripción premium incluye soporte 24/7.", hora: "2025-09-15 14:35" },
-      { id: "m5", remitente: "usuario", texto: "¿Tienen descuento?", hora: "2025-09-15 14:45" },
-      { id: "m6", remitente: "asistente", texto: "Sí, tenemos 10% si pagas el plan anual.", hora: "2025-09-15 14:50" },
-      { id: "m7", remitente: "usuario", texto: "¿Y cómo puedo pagarlo?", hora: "2025-09-15 14:55" },
-      { id: "m8", remitente: "asistente", texto: "Puedes pagar con tarjeta de crédito, débito o transferencia.", hora: "2025-09-15 14:58" },
-      { id: "m9", remitente: "usuario", texto: "¿Aceptan PayPal?", hora: "2025-09-15 15:00" },
-      { id: "m10", remitente: "asistente", texto: "De momento no, solo medios locales.", hora: "2025-09-15 15:05" },
-      { id: "m11", remitente: "usuario", texto: "Entiendo, ¿y si compro hoy cuándo empieza?", hora: "2025-09-15 15:10" },
-      { id: "m12", remitente: "asistente", texto: "Empieza inmediatamente después del pago.", hora: "2025-09-15 15:15" },
-      { id: "m13", remitente: "usuario", texto: "Genial, ¿puedo cancelar en cualquier momento?", hora: "2025-09-15 15:20" },
-      { id: "m14", remitente: "asistente", texto: "Sí, puedes cancelar cuando quieras y se prorratea el servicio.", hora: "2025-09-15 15:25" },
-      { id: "m15", remitente: "usuario", texto: "Ok, ¿me envías el link de pago?", hora: "2025-09-15 15:30" },
-      { id: "m16", remitente: "asistente", texto: "Claro, aquí lo tienes: https://pago.ejemplo.com", hora: "2025-09-15 15:35" },
-      { id: "m17", remitente: "usuario", texto: "Listo, ya pagué.", hora: "2025-09-15 15:50" },
-      { id: "m18", remitente: "asistente", texto: "Excelente 🎉, tu plan premium está activo.", hora: "2025-09-15 15:55" },
-      { id: "m19", remitente: "usuario", texto: "Perfecto, me interesa el plan anual", hora: "2025-09-15 16:10" },
-    ],
-  },
-  {
-    id: "2",
-    usuario: "Maria Lopez",
-    ultimoMensaje: "Gracias por tu ayuda",
-    hora: "2025-09-16 09:12",
-    mensajes: [
-      { id: "m1", remitente: "usuario", texto: "Buenos días, necesito ayuda con mi pedido", hora: "2025-09-16 09:00" },
-      { id: "m2", remitente: "asistente", texto: "¡Hola María! Claro, ¿me das tu número de orden?", hora: "2025-09-16 09:05" },
-      { id: "m3", remitente: "usuario", texto: "Es el #12345", hora: "2025-09-16 09:07" },
-      { id: "m4", remitente: "asistente", texto: "Ya lo reviso… Listo, está en camino y llega hoy en la tarde.", hora: "2025-09-16 09:10" },
-      { id: "m5", remitente: "usuario", texto: "Gracias por tu ayuda", hora: "2025-09-16 09:12" },
-    ],
-  },
-];
+import React, { useEffect, useState } from "react";
+import { getChatDetalle, getMessages, getUserOrders } from "../../api/mensajes/mensajesApi";
+import { type ChatListItem } from "../../interfaces/ChatList";
+import { type ChatDetalle, type WebSocketMessage } from "../../interfaces/ChatDetalle";
+import { type Mensaje } from "../../interfaces/Mensajes";
+import { ChatList } from "../../components/ChatList";
+import { ChatWindow } from "../../components/ChatWindow";
+import { Scroll } from "../../components/Scroll";
+import { useWebSocket } from "../../hooks/useWebsockets";
 
 export const Dashboard: React.FC = () => {
-  const [chatSeleccionado, setChatSeleccionado] = useState<ChatProps | null>(null);
-  const [filtro, setFiltro] = useState<string>("");
+  const [chats, setChats] = useState<ChatListItem[]>([]);
+  const [chatSeleccionado, setChatSeleccionado] = useState<ChatDetalle | null>(null);
+  const [filtro, setFiltro] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [source, setSource] = useState<"mysql" | "redis">("mysql");
+  const [userOrders, setUserOrders] = useState<any[]>([]);
 
-  const chatsFiltrados = datosFalsos.filter(chat =>
-    chat.usuario.toLowerCase().includes(filtro.toLowerCase()) ||
-    chat.ultimoMensaje.toLowerCase().includes(filtro.toLowerCase())
+  // 🔥 INTEGRACIÓN DEL WEBSOCKET PARA ADMIN
+  const { isConnected, sendMessage: sendWsMessage } = useWebSocket({
+    isAdmin: true,
+    onMessage: (wsMessage: WebSocketMessage) => {
+      handleWebSocketMessage(wsMessage);
+    },
+  });
+
+  // 🎯 Función que procesa los mensajes del WebSocket
+  const handleWebSocketMessage = (wsMessage: WebSocketMessage) => {
+    // Ignorar pings del servidor
+    if (wsMessage.type === "ping") {
+      return;
+    }
+
+    // Extraer datos del mensaje
+    const messageData = wsMessage.data || wsMessage;
+    const userId = messageData.user_id;
+    const texto = messageData.text || messageData.content || "";
+    const role = messageData.role || "user";
+    const timestamp = messageData.timestamp || new Date().toISOString();
+
+    // Crear el nuevo mensaje en el formato correcto
+    const nuevoMensaje: Mensaje = {
+      id: String(Date.now()),
+      remitente: role === "user" ? "usuario" : "asistente",
+      texto: texto,
+      hora: timestamp,
+    };
+
+    // 1️⃣ Si el chat está abierto, agregar el mensaje automáticamente
+    if (chatSeleccionado && userId === chatSeleccionado.usuario) {
+      setChatSeleccionado((prev) => {
+        if (!prev) return prev;
+        
+        // 🔥 EVITAR DUPLICADOS: Verificar si el mensaje ya existe
+        const mensajeExiste = prev.mensajes.some(
+          (m) => m.texto === nuevoMensaje.texto && 
+                 m.remitente === nuevoMensaje.remitente &&
+                 Math.abs(new Date(m.hora).getTime() - new Date(nuevoMensaje.hora).getTime()) < 2000
+        );
+        
+        if (mensajeExiste) {
+          return prev;
+        }
+        
+        return {
+          ...prev,
+          mensajes: [...prev.mensajes, nuevoMensaje],
+          ultimoMensaje: nuevoMensaje.texto,
+          hora: nuevoMensaje.hora,
+          totalMensajes: prev.totalMensajes + 1,
+        };
+      });
+    }
+
+    // 2️⃣ Actualizar la lista de chats
+    setChats((prevChats) => {
+      const chatIndex = prevChats.findIndex((c) => c.usuario === userId);
+
+      if (chatIndex !== -1) {
+        // El chat ya existe, actualizarlo
+        const updatedChats = [...prevChats];
+        updatedChats[chatIndex] = {
+          ...updatedChats[chatIndex],
+          ultimoMensaje: nuevoMensaje.texto,
+          hora: nuevoMensaje.hora,
+        };
+
+        // Mover el chat actualizado al inicio
+        const [movedChat] = updatedChats.splice(chatIndex, 1);
+        return [movedChat, ...updatedChats];
+      } else {
+        // Es un chat nuevo, agregarlo al inicio
+        const newChat: ChatListItem = {
+          id: userId ?? "Usuario desconocido",
+          usuario: userId ?? "Usuario desconocido",
+          ultimoMensaje: nuevoMensaje.texto,
+          hora: nuevoMensaje.hora,
+          canal: messageData.channel || "web",
+        };
+        return [newChat, ...prevChats];
+      }
+    });
+  };
+
+  // Cargar chats iniciales
+  useEffect(() => {
+    getMessages()
+      .then((data) => {
+        console.log("📋 Chats cargados:", data);
+        const chatsAdaptados: ChatListItem[] = data.items.map((chat, index) => ({
+          id: chat.user_id ?? String(index),
+          usuario: chat.user_id ?? "Usuario desconocido",
+          ultimoMensaje: chat.last_message ?? "",
+          hora: chat.updated_at ?? new Date().toISOString(),
+          canal: chat.channel ?? "general",
+        }));
+        setChats(chatsAdaptados);
+      })
+      .catch((err) => console.error("❌ Error cargando chats:", err))
+      .finally(() => setLoading(false));
+  }, []);
+
+  const handleSelectChat = async (chat: ChatListItem) => {
+    try {
+      // Siempre cargar desde MySQL para tener el historial completo persistente
+      const detalle = await getChatDetalle(chat.usuario, chat.canal ?? "web", "mysql");
+      console.log("✅ Detalle cargado desde MySQL:", detalle);
+      setChatSeleccionado(detalle);
+      
+      // Cargar órdenes del usuario
+      try {
+        const orders = await getUserOrders(chat.usuario);
+        setUserOrders(orders.orders || []);
+      } catch (orderErr) {
+        console.error("❌ Error cargando órdenes:", orderErr);
+        setUserOrders([]);
+      }
+    } catch (err) {
+      console.error("❌ Error cargando detalle del chat:", err);
+      // Fallback a Redis si MySQL falla
+      try {
+        const detalleRedis = await getChatDetalle(chat.usuario, chat.canal ?? "web", "redis");
+        console.log("✅ Detalle cargado desde Redis (fallback):", detalleRedis);
+        setChatSeleccionado(detalleRedis);
+      } catch (redisErr) {
+        console.error("❌ Error cargando desde Redis también:", redisErr);
+      }
+    }
+  };
+
+  const chatsFiltrados = chats.filter(
+    (chat) =>
+      chat.usuario?.toLowerCase().includes(filtro.toLowerCase()) ||
+      chat.ultimoMensaje?.toLowerCase().includes(filtro.toLowerCase())
   );
 
   return (
-    <div className="h-screen flex font-sans bg-gray-50 p-4 gap-4">
-      {/* Sidebar */}
-      <div className="w-1/3 bg-white rounded-xl shadow-md flex flex-col">
-        <div className="p-4 border-b border-slate-200 font-semibold text-slate-700 rounded-t-xl bg-slate-400">
-          Chats
+    <div className="h-screen flex flex-col md:flex-row font-sans bg-[#161717] p-2 md:p-6 gap-2 md:gap-6">
+      <div
+        className={`${
+          chatSeleccionado ? "hidden md:flex" : "flex"
+        } w-full md:w-1/3 bg-slate-50 rounded-2xl shadow-xl border border-slate-200 flex-col`}
+      >
+        <div className="p-4 border-b border-slate-200 font-semibold text-slate-700 rounded-t-2xl bg-[#144D37] text-white shadow-sm">
+          <div className="flex items-center justify-between">
+            <span>Chats</span>
+            <div className="flex items-center gap-2">
+              <div
+                className={`w-2 h-2 rounded-full ${
+                  isConnected ? "bg-green-400" : "bg-red-400"
+                }`}
+                title={isConnected ? "Conectado" : "Desconectado"}
+              />
+              <span className="text-xs">
+                {isConnected ? "En línea" : "Desconectado"}
+              </span>
+            </div>
+          </div>
         </div>
 
-        <div className="p-3">
-          <input 
-              type="text" 
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-300 text-sm" 
-              placeholder="Buscar chats..." 
-              value={filtro} 
+        <div className="p-4">
+          <div className="flex gap-4 mb-3">
+            <input
+              type="text"
+              className="flex-1 px-4 py-3 border border-slate-300 rounded-xl shadow-sm focus:outline-none focus:ring-2 focus:ring-sky-400 text-sm"
+              placeholder="Buscar chats..."
+              value={filtro}
               onChange={(e) => setFiltro(e.target.value)}
-          />
+            />
+          </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-3 pb-3">
-          <ul className="space-y-2">
-            {chatsFiltrados.map((chat) => (
-              <li
-                key={chat.id}
-                className="p-3 bg-slate-100 rounded-lg shadow-sm hover:shadow-md hover:bg-blue-50 cursor-pointer transition-all"
-                onClick={() => setChatSeleccionado(chat)}
-              >
-                <div className="flex justify-between items-center mb-1">
-                  <span className="font-medium text-slate-800">{chat.usuario}</span>
-                  <span className="text-xs text-slate-500">{chat.hora}</span>
-                </div>
-                <p className="text-sm text-slate-600 truncate">
-                  {chat.ultimoMensaje}
-                </p>
-              </li>
-            ))}
-          </ul>
-        </div>
+        <Scroll className="flex-1 px-4 pb-4">
+          {loading ? (
+            <div className="text-center text-slate-500">Cargando chats...</div>
+          ) : chatsFiltrados.length > 0 ? (
+            <ChatList
+              chats={chatsFiltrados}
+              chatSeleccionado={
+                chatSeleccionado
+                  ? {
+                      id: String(chatSeleccionado.id),
+                      usuario: chatSeleccionado.usuario,
+                      ultimoMensaje: chatSeleccionado.ultimoMensaje,
+                      hora: chatSeleccionado.hora,
+                      canal: chatSeleccionado.canal,
+                    }
+                  : null
+              }
+              onSelect={handleSelectChat}
+            />
+          ) : (
+            <div className="text-center text-slate-400">No hay chats</div>
+          )}
+        </Scroll>
       </div>
 
-      {/* Conversación */}
-      <div className="w-2/3 bg-white rounded-xl shadow-md flex flex-col">
-        {chatSeleccionado ? (
-          <>
-            <div className="p-4 border-b border-slate-200 font-semibold text-slate-700 rounded-t-xl bg-slate-400 shadow-sm">
-              {chatSeleccionado.usuario}
-            </div>
-
-            <div className="flex-1 p-6 overflow-y-auto space-y-4">
-              {chatSeleccionado.mensajes.map((msg) => (
-                <div
-                  key={msg.id}
-                  className={`flex ${msg.remitente === "usuario" ? "justify-end" : "justify-start"}`}
-                >
-                  <div
-                    className={`max-w-xs px-4 py-2 rounded-2xl shadow-sm text-sm ${
-                      msg.remitente === "usuario"
-                        ? "bg-blue-100 text-slate-800 rounded-br-none"
-                        : "bg-slate-200 text-slate-800 rounded-bl-none"
-                    }`}
-                  >
-                    {msg.texto}
-                    <div className="text-xs text-slate-500 mt-1">{msg.hora}</div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </>
-        ) : (
-          <div className="flex-1 flex items-center justify-center text-slate-500 italic">
-            Selecciona un chat para verlo
-          </div>
-        )}
+      <div
+        className={`${
+          chatSeleccionado ? "flex" : "hidden md:flex"
+        } w-full md:w-2/3 bg-slate-50 rounded-2xl shadow-xl border border-slate-200 flex-col`}
+      >
+        <ChatWindow 
+          chat={chatSeleccionado} 
+          orders={userOrders}
+          onBack={() => {
+            setChatSeleccionado(null);
+            setUserOrders([]);
+          }} 
+        />
       </div>
     </div>
   );
